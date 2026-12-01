@@ -1,13 +1,16 @@
 @php
-    // Expense UAT req. 7, 11: fuel order printout sent to the vendor; the price columns are optional.
-    // Provisional layout until the client's fuel forms (with and without price) arrive.
+    // Fuel ("Mafuta") order sent to the vendor / given to the driver; the price columns are optional (req. 7, 11).
+    // UAT 2 Dec: Swahili title with the vendor location ("MAFUTA MABENA KIBAHA"), amounts paid in TSh (or USD when
+    // every line is USD), and a breakdown: fuel amount, cash withdrawal / transaction fee, total.
     $lines = $expense->lines;
-    $vendors = $lines->pluck('vendor.company_name')->filter()->unique()->join(', ');
     $truckOf = fn ($l) => $l->bookingTruck?->truck?->reg_no ?? $l->truck?->reg_no ?? $expense->truck?->reg_no ?? '—';
+    $placeOf = fn ($l) => trim(($l->vendor?->company_name ?? '') . ' ' . ($l->vendorLocation?->name ?? ''));
     $currency = $lines->pluck('currency')->unique()->count() === 1 ? $lines->first()?->currency : null;
+    $cur = fn ($c) => $c === 'TZS' ? 'TSh' : $c;
     $money = fn ($v) => $v === null ? '' : number_format((float) $v, 2);
-    $date = optional($expense->created_at)->format('d/m/Y');
-    $totalAmount = $lines->sum(fn ($l) => (float) $l->original_amount);
+    $date = optional($expense->payment_date ? \Illuminate\Support\Carbon::parse($expense->payment_date) : $expense->created_at)->format('d/m/Y');
+    $places = $fuel['places'];
+    $showPlaceColumn = $places->count() > 1;
 @endphp
 <!DOCTYPE html>
 <html>
@@ -27,6 +30,10 @@
         th { background: #f3f4f6; text-align: left; text-transform: uppercase; font-size: 11px; }
         .num { text-align: right; }
         .total td { font-weight: bold; background: #f9fafb; }
+        table.summary { width: 60%; margin-top: 12px; margin-left: 40%; }
+        table.summary td { font-size: 12.5px; }
+        table.summary .grand td { font-weight: bold; font-size: 13.5px; background: #f3f4f6; }
+        .note { font-size: 10.5px; color: #4b5563; }
         .sign { margin-top: 30px; display: table; width: 100%; font-size: 12px; }
         .sign div { display: table-cell; width: 50%; }
     </style>
@@ -42,7 +49,7 @@
 
     <div class="number">NO: {{ $expense->form_number }}</div>
     <div class="title">
-        FUEL{{ $vendors ? ' - ' . $vendors : '' }} - GARI {{ $lines->map($truckOf)->unique()->count() }} - {{ $date }}
+        MAFUTA{{ $places->isNotEmpty() ? ' ' . $places->join(', ') : '' }} - GARI {{ $lines->map($truckOf)->unique()->count() }} - {{ $date }}
         @if ($expense->bookings->isNotEmpty())
             ({{ $expense->bookings->pluck('client.company_name')->unique()->join(', ') }})
         @endif
@@ -52,12 +59,13 @@
         <thead>
             <tr>
                 <th style="width: 30px">S/N</th>
-                <th>Truck</th>
-                <th>Driver's name</th>
-                <th class="num">Litres</th>
+                <th>Gari (Truck)</th>
+                <th>Jina la dereva (Driver)</th>
+                @if ($showPlaceColumn)<th>Sheli (Station)</th>@endif
+                <th class="num">Lita (Litres)</th>
                 @if ($showPrice)
-                    <th class="num">Price{{ $currency ? " ($currency)" : '' }}</th>
-                    <th class="num">Amount{{ $currency ? " ($currency)" : '' }}</th>
+                    <th class="num">Bei{{ $currency ? ' (' . $cur($currency) . ')' : '' }}</th>
+                    <th class="num">Kiasi{{ $currency ? ' (' . $cur($currency) . ')' : '' }}</th>
                 @endif
             </tr>
         </thead>
@@ -67,23 +75,51 @@
                     <td>{{ $i + 1 }}</td>
                     <td>{{ $truckOf($line) }}</td>
                     <td>{{ $line->driver_name ?? $line->bookingTruck?->driver?->full_name ?? '' }}</td>
+                    @if ($showPlaceColumn)<td>{{ $placeOf($line) }}</td>@endif
                     <td class="num">{{ number_format((float) $line->quantity, 2) }}</td>
                     @if ($showPrice)
-                        <td class="num">{{ $line->unit_rate === null ? 'Pending' : $money($line->unit_rate) }}</td>
-                        <td class="num">{{ $money($line->original_amount) }}</td>
+                        <td class="num">{{ $line->unit_rate === null ? 'Pending' : ($currency ? '' : $cur($line->currency) . ' ') . $money($line->unit_rate) }}</td>
+                        <td class="num">{{ $line->original_amount === null ? '' : ($currency ? '' : $cur($line->currency) . ' ') . $money($line->original_amount) }}</td>
                     @endif
                 </tr>
             @endforeach
             <tr class="total">
-                <td colspan="3">TOTAL</td>
+                <td colspan="{{ $showPlaceColumn ? 4 : 3 }}">JUMLA (TOTAL)</td>
                 <td class="num">{{ number_format((float) $lines->sum('quantity'), 2) }}</td>
                 @if ($showPrice)
                     <td></td>
-                    <td class="num">{{ $currency ? $money($totalAmount) : 'TZS ' . $money($expense->total_amount) }}</td>
+                    <td class="num">{{ $currency ? $money($fuel['byCurrency']->first()['amount'] ?? 0) : '' }}</td>
                 @endif
             </tr>
         </tbody>
     </table>
+
+    @if ($showPrice)
+        <table class="summary">
+            @foreach ($fuel['byCurrency'] as $row)
+                @if ($row['currency'] !== $fuel['payout'])
+                    <tr>
+                        <td>Mafuta {{ $cur($row['currency']) }} {{ $money($row['amount']) }} × {{ rtrim(rtrim(number_format($row['rate'], 4), '0'), '.') }}</td>
+                        <td class="num">{{ $cur($fuel['payout']) }} {{ $money($row['converted']) }}</td>
+                    </tr>
+                @endif
+            @endforeach
+            <tr>
+                <td>Pesa ya mafuta (Fuel amount)</td>
+                <td class="num">{{ $fuel['priced'] ? $cur($fuel['payout']) . ' ' . $money($fuel['fuel']) : 'Price pending' }}</td>
+            </tr>
+            @if ($fuel['fee'] > 0)
+                <tr>
+                    <td>Pesa ya kutolea (Transaction fee)</td>
+                    <td class="num">{{ $cur($fuel['payout']) }} {{ $money($fuel['fee']) }}</td>
+                </tr>
+            @endif
+            <tr class="grand">
+                <td>JUMLA (TOTAL)</td>
+                <td class="num">{{ $fuel['priced'] ? $cur($fuel['payout']) . ' ' . $money($fuel['total']) : 'Price pending' }}</td>
+            </tr>
+        </table>
+    @endif
 
     <div class="sign">
         <div>Prepared by: {{ $expense->initiated_by }}</div>

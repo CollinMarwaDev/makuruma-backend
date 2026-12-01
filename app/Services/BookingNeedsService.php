@@ -7,6 +7,7 @@ use App\Models\TrackingStatus;
 use App\Models\Truck;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
 
 /**
  * UAT 20 Nov 2026, Tracking tabs:
@@ -22,10 +23,92 @@ class BookingNeedsService
 
     private const RETURN_PLACES = ['Nakonde' => '/nakonde/i'];
 
-    /** @return array{unbooked: array<int, array<string, mixed>>, urgent: array<int, array<string, mixed>>} */
+    /** @return array{all: array<int, array<string, mixed>>, unbooked: array<int, array<string, mixed>>, urgent: array<int, array<string, mixed>>} */
     public function list(): array
     {
-        return ['unbooked' => $this->unbooked()->all(), 'urgent' => $this->urgent()->all()];
+        $unbooked = $this->unbooked();
+        $urgent = $this->urgent();
+
+        return ['all' => $this->combined($unbooked, $urgent)->all(), 'unbooked' => $unbooked->all(), 'urgent' => $urgent->all()];
+    }
+
+    /**
+     * UAT 2 Dec: one "Needs booking" list = idle trucks (offloaded / never booked) + trucks still on the road that
+     * reached the border. Same row shape for both; `reason` tells them apart. Go first by idle days, then on the road.
+     */
+    public function combined(?Collection $unbooked = null, ?Collection $urgent = null): Collection
+    {
+        $idle = ($unbooked ?? $this->unbooked())->map(fn (array $r) => [
+            'truck' => $r['truck'],
+            'trailer' => $r['trailer'],
+            'driver' => $r['driver'],
+            'driver_phone' => $r['driver_phone'],
+            'needs' => $r['needs'],
+            'reason' => $r['last_leg'] ? 'offloaded' : 'never_booked',
+            'location' => $r['location'],
+            'days_idle' => $r['days_idle'],
+            'booking_number' => $r['last_leg']['booking_number'] ?? null,
+            'client' => null,
+            'leg_id' => $r['last_leg']['id'] ?? null,
+            'detail' => $r['last_leg'] ? 'Offloaded ' . ($r['last_leg']['offloading_date'] ? Carbon::parse($r['last_leg']['offloading_date'])->format('d/m/Y') : '—') . ' at ' . ($r['last_leg']['offloading_point'] ?? '—') : 'Never booked',
+            'status' => null,
+        ]);
+        $onRoad = ($urgent ?? $this->urgent())->map(fn (array $r) => [
+            'truck' => $r['truck'],
+            'trailer' => null,
+            'driver' => $r['driver'],
+            'driver_phone' => $r['driver_phone'],
+            'needs' => $r['needs'],
+            'reason' => 'reached_border',
+            'location' => $r['location'] ?? $r['reached'],
+            'days_idle' => null,
+            'booking_number' => $r['booking_number'],
+            'client' => $r['client'],
+            'leg_id' => $r['leg_id'],
+            'detail' => 'Reached ' . $r['reached'] . ($r['reached_at'] ? ' on ' . Carbon::parse($r['reached_at'])->format('d/m/Y') : ''),
+            'status' => $r['status'],
+        ]);
+
+        return $idle->concat($onRoad)
+            ->sortBy([fn ($a, $b) => ($a['days_idle'] === null) <=> ($b['days_idle'] === null), fn ($a, $b) => ($b['days_idle'] ?? 0) <=> ($a['days_idle'] ?? 0), fn ($a, $b) => strcmp($a['truck']['reg_no'] ?? '', $b['truck']['reg_no'] ?? '')])
+            ->values();
+    }
+
+    /** Excel of the Needs booking list for Go or Return: truck, driver, location, booking type, idle days. */
+    public function workbook(string $needs): Spreadsheet
+    {
+        $rows = $this->combined()->where('needs', $needs)->values();
+        $book = new Spreadsheet();
+        $sheet = $book->getActiveSheet()->setTitle($needs === 'go' ? 'NEEDS GO' : 'NEEDS RETURN');
+        $sheet->setCellValue('A1', 'MAKURUMA - TRUCKS NEEDING A ' . strtoupper($needs) . ' BOOKING (' . now()->format('d/m/Y') . ')');
+        $sheet->mergeCells('A1:H1');
+        $sheet->getStyle('A1')->getFont()->setBold(true)->setSize(13);
+
+        $headers = ['S/N', 'TRUCK', 'TRAILER', 'DRIVER', 'BOOKING TYPE', 'CURRENT LOCATION', 'IDLE DAYS', 'NOTE'];
+        $sheet->fromArray($headers, null, 'A3');
+        $sheet->getStyle('A3:H3')->getFont()->setBold(true);
+        $sheet->getStyle('A3:H3')->getFill()->setFillType('solid')->getStartColor()->setRGB('D9E1F2');
+
+        foreach ($rows as $i => $r) {
+            $sheet->fromArray([
+                $i + 1,
+                $r['truck']['reg_no'],
+                $r['trailer'],
+                trim(($r['driver'] ?? '') . ($r['driver_phone'] ? ' (' . $r['driver_phone'] . ')' : '')),
+                strtoupper($needs),
+                $r['location'],
+                $r['days_idle'] ?? 'On the road',
+                trim($r['detail'] . ($r['booking_number'] ? ' · ' . $r['booking_number'] : '') . ($r['client'] ? ' · ' . $r['client'] : '')),
+            ], null, 'A' . ($i + 4));
+        }
+
+        $last = max(3, $rows->count() + 3);
+        $sheet->getStyle("A3:H{$last}")->getBorders()->getAllBorders()->setBorderStyle('thin');
+        foreach (['A' => 6, 'B' => 14, 'C' => 14, 'D' => 30, 'E' => 14, 'F' => 28, 'G' => 12, 'H' => 50] as $col => $width) {
+            $sheet->getColumnDimension($col)->setWidth($width);
+        }
+
+        return $book;
     }
 
     public function unbooked(): Collection

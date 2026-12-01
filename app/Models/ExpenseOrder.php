@@ -50,6 +50,7 @@ class ExpenseOrder extends Model
         'serial',
         'status',
         'total_amount',
+        'transaction_fee',
         'truck_id',
         'usd_rate',
         'usd_total',
@@ -63,6 +64,7 @@ class ExpenseOrder extends Model
         'price_alerted_at' => 'datetime',
         'serial' => 'integer',
         'total_amount' => 'decimal:2',
+        'transaction_fee' => 'decimal:2',
         'usd_total' => 'decimal:2',
     ];
 
@@ -196,13 +198,37 @@ class ExpenseOrder extends Model
         return $this->form === 'route' || $this->expense_type === 'vibali_congo';
     }
 
-    /** total_amount is the printed TZS total; usd_total holds USD kept unconverted. */
+    /**
+     * UAT 2 Dec: a fuel order is paid to the driver in TSh, or in USD when every line is in USD.
+     * The transaction fee is in this currency.
+     */
+    public function payoutCurrency(): string
+    {
+        $currencies = $this->lines()->distinct()->pluck('currency');
+
+        return $currencies->count() === 1 && $currencies->first() === 'USD' ? 'USD' : 'TZS';
+    }
+
+    /** The fuel order's transaction fee in TSh (0 when none). */
+    public function transactionFeeTzs(): float
+    {
+        if ($this->expense_type !== 'fuel' || !(float) $this->transaction_fee) {
+            return 0;
+        }
+        $rate = $this->payoutCurrency() === 'USD'
+            ? (float) ($this->usd_rate ?: $this->lines()->where('currency', 'USD')->value('exchange_rate') ?: 1)
+            : 1;
+
+        return round((float) $this->transaction_fee * $rate, 2);
+    }
+
+    /** total_amount is the printed TZS total (with a fuel order's transaction fee); usd_total holds USD kept unconverted. */
     public function recalculateTotal(): void
     {
         $separate = $this->keepsUsdSeparate();
 
         $this->update([
-            'total_amount' => $this->lines()->when($separate, fn ($q) => $q->where('currency', '!=', 'USD'))->sum('amount'),
+            'total_amount' => $this->lines()->when($separate, fn ($q) => $q->where('currency', '!=', 'USD'))->sum('amount') + $this->transactionFeeTzs(),
             'usd_total' => $separate ? $this->lines()->where('currency', 'USD')->sum('original_amount') : 0,
         ]);
     }

@@ -14,6 +14,7 @@ class ExpenseLine extends Model
         'expense_order_id',
         'line_category',
         'vendor_id',
+        'vendor_location_id',
         'booking_truck_id',
         'truck_id',
         'driver_name',
@@ -78,5 +79,10 @@ class ExpenseLine extends Model
     public function truck(): BelongsTo
     {
         return $this->belongsTo(Truck::class);
+    }
+
+    public function vendorLocation(): BelongsTo
+    {
+        return $this->belongsTo(VendorLocation::class);
     }
 }

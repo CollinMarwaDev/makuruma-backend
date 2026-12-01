@@ -82,6 +82,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
     Route::apiResource('clients', ClientController::class);
     Route::apiResource('vendors', VendorController::class);
+    Route::post('vendors/{vendor}/merge', [VendorController::class, 'merge']);
     Route::apiResource('vendor-payments', VendorPaymentController::class)->only(['store', 'destroy']);
 
     Route::get('bookings/eligible-trucks', [BookingController::class, 'eligibleTrucks']);
@@ -101,6 +102,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('tracking/import', [TrackingController::class, 'import']);
     Route::get('tracking', [TrackingController::class, 'index']);
     Route::get('tracking/booking-needs', [TrackingController::class, 'bookingNeeds']);
+    Route::get('tracking/booking-needs/export', [TrackingController::class, 'bookingNeedsExcel']);
     Route::get('tracking/{bookingTruck}', [TrackingController::class, 'show']);
     Route::put('tracking/{bookingTruck}/status', [TrackingController::class, 'updateStatus']);
     Route::post('tracking/{bookingTruck}/milestones', [TrackingController::class, 'upsertMilestone']);

@@ -21,6 +21,10 @@ class ClientController extends Controller
             'email' => 'nullable|email',
             'phone' => 'nullable|string',
             'allows_advance_invoice' => 'sometimes|boolean',
+            'consignee_name' => 'nullable|string|max:255',
+            'consignee_address' => 'nullable|string|max:1000',
+            'consignee_tin' => 'nullable|string|max:50',
+            'consignee_vrn' => 'nullable|string|max:50',
         ]);
 
         $client = Client::create($validated);
@@ -41,6 +45,10 @@ class ClientController extends Controller
             'email' => 'nullable|email',
             'phone' => 'nullable|string',
             'allows_advance_invoice' => 'sometimes|boolean',
+            'consignee_name' => 'nullable|string|max:255',
+            'consignee_address' => 'nullable|string|max:1000',
+            'consignee_tin' => 'nullable|string|max:50',
+            'consignee_vrn' => 'nullable|string|max:50',
         ]);
 
         $client->update($validated);

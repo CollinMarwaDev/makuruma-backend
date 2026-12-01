@@ -125,7 +125,12 @@ class TrackingController extends Controller
      */
     public function downloadExcel(Request $request, TrackingWorkbook $workbook)
     {
-        $validated = $request->validate(['ids' => 'sometimes|array|max:2000', 'ids.*' => 'integer']);
+        $validated = $request->validate([
+            'ids' => 'sometimes|array|max:2000',
+            'ids.*' => 'integer',
+            // UAT 2 Dec: the file name says what is in it, e.g. "MAKURUMA - POLITRA TRACKING".
+            'title' => 'nullable|string|max:150',
+        ]);
         $legs = isset($validated['ids'])
             ? $this->legQuery('all')->whereIn('id', $validated['ids'])->orderBy('id')->get()
             : $this->legQuery('active')->orderBy('id')->get();
@@ -133,7 +138,7 @@ class TrackingController extends Controller
 
         return response()->streamDownload(
             fn () => IOFactory::createWriter($book, 'Xlsx')->save('php://output'),
-            'MAKURUMA TRACKING ' . now()->format('d.m.Y') . '.xlsx',
+            self::fileName($validated['title'] ?? 'MAKURUMA TRACKING') . ' ' . now()->format('d.m.Y') . '.xlsx',
             ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']
         );
     }
@@ -156,6 +161,28 @@ class TrackingController extends Controller
     public function bookingNeeds(BookingNeedsService $needs)
     {
         return $needs->list();
+    }
+
+    /** UAT 2 Dec: the Needs booking list (Go or Return) as Excel for the director / person booking. */
+    public function bookingNeedsExcel(Request $request, BookingNeedsService $needs)
+    {
+        $validated = $request->validate(['needs' => 'required|in:go,return']);
+        $book = $needs->workbook($validated['needs']);
+        $name = 'MAKURUMA - NEEDS ' . strtoupper($validated['needs']) . ' BOOKING ' . now()->format('d.m.Y') . '.xlsx';
+
+        return response()->streamDownload(
+            fn () => IOFactory::createWriter($book, 'Xlsx')->save('php://output'),
+            $name,
+            ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']
+        );
+    }
+
+    /** Letters, digits, spaces and - _ . ( ) only, so the name is safe on every system. */
+    private static function fileName(string $title): string
+    {
+        $clean = trim(preg_replace('/\s+/', ' ', preg_replace('/[^\pL\pN \-_.()]/u', ' ', $title)));
+
+        return $clean !== '' ? mb_strtoupper($clean) : 'MAKURUMA TRACKING';
     }
 
     private function legQuery(string $scope): Builder

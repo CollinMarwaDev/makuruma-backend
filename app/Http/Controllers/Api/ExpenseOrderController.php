@@ -12,6 +12,7 @@ use App\Services\ExpenseOrderRules;
 use App\Services\ExpensePrintout;
 use App\Services\ExpensePriceService;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 use Illuminate\Validation\Rule;
 use Illuminate\Support\Facades\DB;
 use Barryvdh\DomPDF\Facade\Pdf;
@@ -25,24 +26,30 @@ class ExpenseOrderController extends Controller
 {
     protected function eagerLoad()
     {
-        return ['lines.vendor', 'lines.truck.driver', 'lines.bookingTruck.truck', 'lines.bookingTruck.driver', 'lines.bookingTruck.trip', 'booking.client', 'bookings.client', 'truck.driver', 'account', 'vendor', 'subcategory', 'priceChanges.user', 'parentOrder', 'creator', 'approver', 'payer'];
+        return ['lines.vendor', 'lines.vendorLocation', 'lines.truck.driver', 'lines.bookingTruck.truck', 'lines.bookingTruck.driver', 'lines.bookingTruck.trip', 'booking.client', 'bookings.client', 'truck.driver', 'account', 'vendor', 'subcategory', 'priceChanges.user', 'parentOrder', 'creator', 'approver', 'payer'];
     }
 
-    /** On the Vibali forms the exchange rates come from the order (req. 16), not from each line. */
-    protected function lineRules(?string $form = null): array
+    /**
+     * On the Vibali forms (req. 16) and fuel orders (UAT 2 Dec) the exchange rates come from the order, not each line.
+     * A fuel line needs no description (UAT 2 Dec); other types still do.
+     */
+    protected function lineRules(?string $form = null, ?string $type = null): array
     {
+        $isFuel = $type === 'fuel';
+
         return [
             'lines' => 'required|array|min:1',
             'lines.*.line_category' => 'required|in:fuel,vibali_tunduma,vibali_congo,mengine',
             'lines.*.vendor_id' => 'nullable|exists:vendors,id',
+            'lines.*.vendor_location_id' => 'nullable|exists:vendor_locations,id',
             'lines.*.booking_truck_id' => 'nullable|exists:booking_trucks,id',
             'lines.*.truck_id' => 'nullable|exists:trucks,id',
             'lines.*.driver_name' => 'nullable|string|max:120',
             'lines.*.filled_at' => 'nullable|date|before_or_equal:today',
             'lines.*.group_key' => 'nullable|string',
-            'lines.*.description' => 'required|string',
+            'lines.*.description' => $isFuel ? 'nullable|string' : 'required|string',
             'lines.*.currency' => 'required|in:TZS,USD,ZMK',
-            'lines.*.exchange_rate' => $form ? 'nullable|numeric|min:0' : 'required_unless:lines.*.currency,TZS|numeric|min:0.0001',
+            'lines.*.exchange_rate' => $form || $isFuel ? 'nullable|numeric|min:0' : 'required_unless:lines.*.currency,TZS|numeric|min:0.0001',
             'lines.*.quantity' => 'nullable|numeric|min:0',
             // Return settlements (163) may give money back: negative amounts (req. 24).
             'lines.*.unit_rate' => $form === 'return' ? 'nullable|numeric' : 'nullable|numeric|min:0',
@@ -70,6 +77,8 @@ class ExpenseOrderController extends Controller
             'payment_mode' => 'sometimes|in:on_spot,bill',
             'return_border' => 'nullable|string|max:30',
             'route_template_id' => 'nullable|exists:route_templates,id',
+            // Fuel: optional cash withdrawal / transaction fee, in the payout currency (UAT 2 Dec).
+            'transaction_fee' => 'nullable|numeric|min:0',
             'usd_rate' => 'nullable|numeric|min:0.0001',
             'vendor_id' => 'nullable|exists:vendors,id',
             'zmk_rate' => 'nullable|numeric|min:0.0001',
@@ -91,6 +100,7 @@ class ExpenseOrderController extends Controller
             'route_template_id' => $validated['route_template_id'] ?? null,
             // A Truck order's trucks are on its lines; truck_id mirrors the first one for older exports.
             'truck_id' => collect($validated['lines'])->pluck('truck_id')->filter()->first(),
+            'transaction_fee' => ($validated['transaction_fee'] ?? null) ?: null,
             'usd_rate' => $validated['usd_rate'] ?? null,
             'vendor_id' => $validated['vendor_id'] ?? null,
             'zmk_rate' => $validated['zmk_rate'] ?? null,
@@ -151,8 +161,9 @@ class ExpenseOrderController extends Controller
             'category' => 'required|in:trip,office,truck',
             'expense_type' => 'required|in:fuel,vibali_tunduma,vibali_congo,mengine',
             'form' => ['nullable', Rule::in(ExpenseOrder::FORMS)],
-        ], $this->headerRules(), $this->lineRules($request->input('form'))));
+        ], $this->headerRules(), $this->lineRules($request->input('form'), $request->input('expense_type'))));
 
+        $validated['lines'] = $this->prepareFuelLines($validated['lines'], $validated['expense_type']);
         $validated['payment_mode'] ??= ($validated['form'] ?? null) === 'emergency' ? 'on_spot' : $this->defaultPaymentMode($validated);
         $validated['lines'] = $this->fillFuelDrivers($validated['lines']);
         $validated['booking_ids'] = $this->bookingIds($validated, $validated['form'] ?? null);
@@ -205,8 +216,9 @@ class ExpenseOrderController extends Controller
         $validated = $request->validate(array_merge([
             'price_change_reason' => 'nullable|string|max:255',
             'reference_no' => ['required', 'string', 'max:50', Rule::unique('expense_orders', 'reference_no')->where('expense_type', $expenseOrder->expense_type)->ignore($expenseOrder->id)],
-        ], $this->headerRules(), $this->lineRules($expenseOrder->form)));
+        ], $this->headerRules(), $this->lineRules($expenseOrder->form, $expenseOrder->expense_type)));
 
+        $validated['lines'] = $this->prepareFuelLines($validated['lines'], $expenseOrder->expense_type);
         $validated['payment_mode'] ??= $this->defaultPaymentMode($validated);
         $validated['lines'] = $this->fillFuelDrivers($validated['lines']);
         $validated['booking_ids'] = $this->bookingIds($validated, $expenseOrder->form);
@@ -314,6 +326,36 @@ class ExpenseOrderController extends Controller
 
             return $line;
         }, $lines);
+    }
+
+    /**
+     * UAT 2 Dec, fuel lines: blank description allowed (stored empty); the vendor location must belong to the
+     * line's vendor, is filled in when the vendor has one location, and must be chosen when it has several.
+     */
+    protected function prepareFuelLines(array $lines, ?string $type): array
+    {
+        $locations = \App\Models\VendorLocation::whereIn('vendor_id', collect($lines)->pluck('vendor_id')->filter()->unique())
+            ->get(['id', 'vendor_id', 'name'])->groupBy('vendor_id');
+
+        foreach ($lines as $i => $line) {
+            $lines[$i]['description'] = trim((string) ($line['description'] ?? ''));
+            if (($line['line_category'] ?? null) !== 'fuel' || empty($line['vendor_id'])) {
+                continue;
+            }
+            $own = $locations[$line['vendor_id']] ?? collect();
+            $chosen = $line['vendor_location_id'] ?? null;
+            if ($chosen && !$own->contains('id', (int) $chosen)) {
+                throw ValidationException::withMessages(["lines.{$i}.vendor_location_id" => 'This location belongs to another vendor.']);
+            }
+            if (!$chosen && $own->count() === 1) {
+                $lines[$i]['vendor_location_id'] = $own->first()->id;
+            }
+            if (!$chosen && $own->count() > 1) {
+                throw ValidationException::withMessages(["lines.{$i}.vendor_location_id" => 'Choose the vendor location (e.g. ' . $own->pluck('name')->take(2)->join(' or ') . ').']);
+            }
+        }
+
+        return $lines;
     }
 
     /** Req. 8: the order's vendor (or its first line's vendor) decides On-spot or Bill-based by default. */

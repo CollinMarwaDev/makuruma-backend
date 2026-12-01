@@ -8,7 +8,7 @@
     $loadingDates = $invoice->lines->pluck('loading_date')->filter()->map(fn ($d) => \Illuminate\Support\Carbon::parse($d)->toDateString())->unique();
     $headerLoadingDate = $loadingDates->count() === 1 ? $longDate($loadingDates->first()) : ($loadingDates->count() > 1 ? 'See lines' : '');
 
-    $consigneeName = $invoice->consignee_name ?: $invoice->client?->company_name ?: $invoice->booking->client->company_name;
+    $consignee = $invoice->consignee();
     $remarks = $invoice->remarks;
     if (blank($remarks)) {
         $routes = $invoice->lines
@@ -88,10 +88,10 @@
         <tr>
             <td rowspan="{{ ($invoice->deal_no || $invoice->bivac_no || $invoice->purchase_order_no) ? 4 : 3 }}" class="consignee">
                 <span class="lbl">Consignee.</span>
-                <span class="name">{{ $consigneeName }}</span><br>
-                {!! nl2br(e($invoice->consignee_address)) !!}
-                @if ($invoice->consignee_tin)<br><strong>TIN: {{ $invoice->consignee_tin }}</strong>@endif
-                @if ($invoice->consignee_vrn)<br><strong>VRN: {{ $invoice->consignee_vrn }}</strong>@endif
+                <span class="name">{{ $consignee['name'] }}</span><br>
+                {!! nl2br(e($consignee['address'])) !!}
+                @if ($consignee['tin'])<br><strong>TIN: {{ $consignee['tin'] }}</strong>@endif
+                @if ($consignee['vrn'])<br><strong>VRN: {{ $consignee['vrn'] }}</strong>@endif
             </td>
             <td style="height:70px;"><span class="lbl">Settlement No:</span>{{ $invoice->settlement_no }}</td>
             <td><span class="lbl">Delivery Note Date.</span>{{ $longDate($invoice->delivery_note_date) }}</td>

@@ -131,9 +131,8 @@ class InvoiceController extends Controller
         }
 
         $invoice = DB::transaction(function () use ($validated, $booking) {
+            // UAT 2 Dec: blank consignee = print the client's "Invoicing address (Consignee)".
             $header = $this->headerValues($validated);
-            // UAT 1 Dec: the consignee is the invoice's own copy; it starts from the client name.
-            $header['consignee_name'] ??= $booking->client->company_name;
 
             $invoice = Invoice::create(array_merge($header, [
                 'invoice_number' => InvoiceNumberGenerator::generate(),
@@ -170,8 +169,6 @@ class InvoiceController extends Controller
                     unset($header[$key]);
                 }
             }
-            $header['consignee_name'] = ($header['consignee_name'] ?? $invoice->consignee_name) ?: $invoice->client?->company_name;
-
             $invoice->update($header);
 
             $invoice->lines()->delete();

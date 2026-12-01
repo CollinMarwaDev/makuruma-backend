@@ -33,6 +33,9 @@ class ExpensePrintout
             'logoBase64' => 'data:image/png;base64,' . base64_encode(file_get_contents(public_path('images/logo.png'))),
             'showPrice' => $showPrice,
         ];
+        if (self::view($order) === 'expenses.fuel-pdf') {
+            $data['fuel'] = ExpenseAmountCalculator::fuelPrintData($order);
+        }
         if (str_starts_with(self::view($order), 'expenses.v')) {
             $data['print'] = ExpenseAmountCalculator::printData($order);
         }

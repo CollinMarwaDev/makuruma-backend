@@ -10,7 +10,7 @@ use Illuminate\Validation\ValidationException;
 class ExpenseOrderRules
 {
     private const TYPE_LABELS = [
-        'fuel' => 'Fuel',
+        'fuel' => 'Mafuta',
         'mengine' => 'Other',
         'vibali_congo' => 'Vibali Congo',
         'vibali_tunduma' => 'Vibali Tunduma',

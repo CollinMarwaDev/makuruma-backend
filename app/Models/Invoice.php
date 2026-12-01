@@ -54,7 +54,12 @@ class Invoice extends Model
         return $this->belongsTo(User::class, 'paid_by');
     }
 
-    protected $appends = ['total_amount_tzs'];
+    protected $appends = ['total_amount_tzs', 'printed_consignee'];
+
+    public function getPrintedConsigneeAttribute(): array
+    {
+        return $this->consignee();
+    }
 
     public function getTotalAmountTzsAttribute(): float
     {
@@ -80,6 +85,27 @@ class Invoice extends Model
     public function lines(): HasMany
     {
         return $this->hasMany(InvoiceLine::class);
+    }
+
+    /**
+     * What prints as Consignee (UAT 2 Dec): the invoice's own override if it has one, else the client's
+     * "Invoicing address (Consignee)", else the client name.
+     *
+     * @return array{name: string, address: ?string, tin: ?string, vrn: ?string, overridden: bool}
+     */
+    public function consignee(): array
+    {
+        $client = $this->client ?? $this->booking?->client;
+        $own = filled($this->consignee_name) || filled($this->consignee_address);
+        $source = $own ? $this : $client;
+
+        return [
+            'name' => ($source?->consignee_name ?: null) ?? $client?->company_name ?? '',
+            'address' => $source?->consignee_address,
+            'tin' => $source?->consignee_tin,
+            'vrn' => $source?->consignee_vrn,
+            'overridden' => $own,
+        ];
     }
 
     public function recalculateTotal(): void

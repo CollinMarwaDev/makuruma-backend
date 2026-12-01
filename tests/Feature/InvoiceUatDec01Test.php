@@ -73,8 +73,10 @@ class InvoiceUatDec01Test extends TestCase
         ];
         $first = $this->postJson('/api/invoices', $payload)->assertCreated()->json();
 
-        // Consignee defaults to the client name; address/TIN/VRN as typed; remarks generated.
-        $this->assertSame('Icheetah Logitech Tanzania Limited', $first['consignee_name']);
+        // UAT 2 Dec: an address typed on the invoice overrides the client's consignee; remarks generated.
+        $this->assertNull($first['consignee_name']);
+        $this->assertSame('Icheetah Logitech Tanzania Limited', $first['printed_consignee']['name']);
+        $this->assertTrue($first['printed_consignee']['overridden']);
         $this->assertSame('143-149-285', $first['consignee_tin']);
         $this->assertSame('Being the freight charges cost from DAR to DRC', $first['remarks']);
 
@@ -120,8 +122,9 @@ class InvoiceUatDec01Test extends TestCase
             'lines' => [['booking_truck_id' => $bts[0]->id, 'quantity' => 38, 'rate' => 350]],
         ])->assertCreated()->json();
 
-        $this->assertSame('Renamed Client', $second['consignee_name']);
-        $this->assertNull($second['consignee_address']);
+        $this->assertNull($second['consignee_name']);
+        $this->assertSame('Renamed Client', $second['printed_consignee']['name']);
+        $this->assertFalse($second['printed_consignee']['overridden']);
         $this->assertSame('2026-11-05', $second['lines'][0]['loading_date']);
         $this->assertEquals(13300 - 7980, $second['lines'][0]['amount']);
         $this->assertEquals(7980, $this->getJson("/api/invoices/{$second['id']}")->json('lines.0.advance_amount'));

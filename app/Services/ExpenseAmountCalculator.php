@@ -25,6 +25,10 @@ class ExpenseAmountCalculator
      */
     public static function prepareLines(array $lines, array $header, string $type, ?string $form): array
     {
+        if ($type === 'fuel') {
+            return self::prepareFuelLines($lines, $header);
+        }
+
         if (!str_starts_with($type, 'vibali') || !$form) {
             return $lines;
         }
@@ -50,6 +54,66 @@ class ExpenseAmountCalculator
                 default => 1,
             },
         ], $lines);
+    }
+
+    /**
+     * UAT 2 Dec, fuel: one ZMK → TSh rate and one USD → TSh rate per order (like the Vibali forms). An order paid
+     * all in USD may leave the USD rate blank: the USD period rate is used for the books, else 1.
+     *
+     * @param array<int, array<string, mixed>> $lines
+     * @return array<int, array<string, mixed>>
+     */
+    private static function prepareFuelLines(array $lines, array $header): array
+    {
+        $currencies = collect($lines)->pluck('currency')->unique();
+        if ($currencies->contains('ZMK') && empty($header['zmk_rate'])) {
+            throw ValidationException::withMessages(['zmk_rate' => 'Enter the ZMK → TSh rate used for this order (e.g. 138).']);
+        }
+        $allUsd = $currencies->count() === 1 && $currencies->first() === 'USD';
+        if ($currencies->contains('USD') && !$allUsd && empty($header['usd_rate'])) {
+            throw ValidationException::withMessages(['usd_rate' => 'Enter the USD → TSh rate used for this order.']);
+        }
+        $usdRate = (float) ($header['usd_rate'] ?? 0)
+            ?: (UsdRate::forDate($header['payment_date'] ?? now()->toDateString()) ?? 1);
+
+        return array_map(fn (array $line) => [
+            ...$line,
+            'exchange_rate' => match ($line['currency']) {
+                'ZMK' => $header['zmk_rate'],
+                'USD' => $usdRate,
+                default => 1,
+            },
+        ], $lines);
+    }
+
+    /**
+     * Figures for a fuel printout (UAT 2 Dec): fuel amount per currency and in the payout currency, the
+     * transaction fee and the total the driver receives.
+     *
+     * @return array<string, mixed>
+     */
+    public static function fuelPrintData(ExpenseOrder $order): array
+    {
+        $order->loadMissing('lines.vendor', 'lines.vendorLocation');
+        $lines = $order->lines;
+        $payout = $order->payoutCurrency();
+        $priced = $lines->every(fn (ExpenseLine $l) => $l->original_amount !== null);
+        $byCurrency = $lines->groupBy('currency')
+            ->map(fn ($rows, $currency) => ['currency' => $currency, 'amount' => round($rows->sum(fn ($l) => (float) $l->original_amount), 2), 'converted' => round($rows->sum(fn ($l) => (float) $l->amount), 2), 'rate' => (float) $rows->first()->exchange_rate])
+            ->sortBy(fn ($r) => array_search($r['currency'], self::CURRENCY_ORDER))->values();
+        $fuel = $payout === 'USD' ? (float) $byCurrency->sum('amount') : (float) $byCurrency->sum('converted');
+        $fee = (float) ($order->transaction_fee ?? 0);
+        $places = $lines->map(fn (ExpenseLine $l) => trim(($l->vendor?->company_name ?? '') . ' ' . ($l->vendorLocation?->name ?? '')))->filter()->unique()->values();
+
+        return [
+            'byCurrency' => $byCurrency,
+            'fee' => $fee,
+            'fuel' => round($fuel, 2),
+            'payout' => $payout,
+            'places' => $places,
+            'priced' => $priced,
+            'total' => round($fuel + $fee, 2),
+        ];
     }
 
     /**
