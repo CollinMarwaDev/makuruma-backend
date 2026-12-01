@@ -15,7 +15,41 @@ class InvoiceController extends Controller
 {
     protected function eagerLoad()
     {
-        return ['booking.client', 'lines.bookingTruck.truck', 'lines.bookingTruck.trailer', 'lines.bookingTruck.trip', 'creator', 'payer'];
+        return ['client', 'booking.client', 'lines.bookingTruck.truck', 'lines.bookingTruck.trailer', 'lines.bookingTruck.trip', 'creator', 'payer'];
+    }
+
+    /** Header fields typed on the invoice (shared by create and edit). */
+    protected function headerRules(): array
+    {
+        return [
+            'invoice_date' => 'required|date',
+            'exchange_rate' => 'required|numeric|min:0.0001',
+            'consignee_name' => 'nullable|string|max:255',
+            'consignee_address' => 'nullable|string|max:1000',
+            'consignee_tin' => 'nullable|string|max:50',
+            'consignee_vrn' => 'nullable|string|max:50',
+            'remarks' => 'nullable|string|max:1000',
+            'deal_no' => 'nullable|string',
+            'bivac_no' => 'nullable|string',
+            'mode_of_payment' => 'nullable|string',
+            'delivery_note_no' => 'nullable|string',
+            'delivery_note_date' => 'nullable|date',
+            'supplier_ref' => 'nullable|string',
+            'other_ref' => 'nullable|string',
+            'loading_con_no' => 'nullable|string',
+            'settlement_no' => 'nullable|string',
+            'dispatched_through' => 'nullable|string',
+            'destination' => 'nullable|string',
+            'terms_of_delivery' => 'nullable|string',
+        ];
+    }
+
+    /** Header values to save; blanks become null. */
+    protected function headerValues(array $validated): array
+    {
+        $keys = array_keys($this->headerRules());
+
+        return collect($keys)->mapWithKeys(fn ($key) => [$key => ($validated[$key] ?? null) === '' ? null : ($validated[$key] ?? null)])->all();
     }
 
     protected function lineRules(): array
@@ -29,6 +63,7 @@ class InvoiceController extends Controller
             'lines.*.is_flat_amount' => 'nullable|boolean',
             'lines.*.flat_amount' => 'required_if:lines.*.is_flat_amount,true|nullable|numeric|min:0',
             'lines.*.days' => 'nullable|integer|min:0',
+            'lines.*.loading_date' => 'nullable|date',
         ];
     }
 
@@ -46,6 +81,10 @@ class InvoiceController extends Controller
     public function show(Invoice $invoice)
     {
         $invoice->load($this->eagerLoad());
+
+        if ($invoice->invoice_type === 'settlement') {
+            $invoice->lines->each(fn ($line) => $line->setAttribute('advance_amount', round($this->previousAdvanceTotal($line->booking_truck_id), 2)));
+        }
 
         // Contract 2.4: a booking can be invoiced in parts; list the trucks still waiting for this invoice type.
         $invoice->setAttribute('uninvoiced_trucks', $this->uninvoicedQuery($invoice->booking_id, $invoice->invoice_type)
@@ -83,21 +122,7 @@ class InvoiceController extends Controller
         $validated = $request->validate(array_merge([
             'invoice_type' => 'required|in:advance,settlement,standing_time,adjustment',
             'booking_id' => 'required|exists:bookings,id',
-            'invoice_date' => 'required|date',
-            'exchange_rate' => 'required|numeric|min:0.0001',
-            'deal_no' => 'nullable|string',
-            'bivac_no' => 'nullable|string',
-            'mode_of_payment' => 'nullable|string',
-            'delivery_note_no' => 'nullable|string',
-            'delivery_note_date' => 'nullable|date',
-            'supplier_ref' => 'nullable|string',
-            'other_ref' => 'nullable|string',
-            'loading_con_no' => 'nullable|string',
-            'settlement_no' => 'nullable|string',
-            'dispatched_through' => 'nullable|string',
-            'destination' => 'nullable|string',
-            'terms_of_delivery' => 'nullable|string',
-        ], $this->lineRules()));
+        ], $this->headerRules(), $this->lineRules()));
 
         $booking = Booking::with('client')->findOrFail($validated['booking_id']);
 
@@ -106,31 +131,22 @@ class InvoiceController extends Controller
         }
 
         $invoice = DB::transaction(function () use ($validated, $booking) {
-            $invoice = Invoice::create([
+            $header = $this->headerValues($validated);
+            // UAT 1 Dec: the consignee is the invoice's own copy; it starts from the client name.
+            $header['consignee_name'] ??= $booking->client->company_name;
+
+            $invoice = Invoice::create(array_merge($header, [
                 'invoice_number' => InvoiceNumberGenerator::generate(),
                 'invoice_type' => $validated['invoice_type'],
                 'booking_id' => $booking->id,
                 'client_id' => $booking->client_id,
-                'invoice_date' => $validated['invoice_date'],
-                'exchange_rate' => $validated['exchange_rate'],
-                'deal_no' => $validated['deal_no'] ?? null,
-                'bivac_no' => $validated['bivac_no'] ?? null,
-                'mode_of_payment' => $validated['mode_of_payment'] ?? null,
-                'delivery_note_no' => $validated['delivery_note_no'] ?? null,
-                'delivery_note_date' => $validated['delivery_note_date'] ?? null,
-                'supplier_ref' => $validated['supplier_ref'] ?? null,
-                'other_ref' => $validated['other_ref'] ?? null,
-                'loading_con_no' => $validated['loading_con_no'] ?? null,
-                'settlement_no' => $validated['settlement_no'] ?? null,
-                'dispatched_through' => $validated['dispatched_through'] ?? null,
-                'destination' => $validated['destination'] ?? null,
-                'terms_of_delivery' => $validated['terms_of_delivery'] ?? null,
                 'status' => 'pending',
                 'created_by' => request()->user()->id,
-            ]);
+            ]));
 
             $this->createLines($invoice, $validated['lines'], $validated['invoice_type']);
             $invoice->recalculateTotal();
+            $this->fillDefaultRemarks($invoice);
 
             return $invoice;
         });
@@ -144,44 +160,24 @@ class InvoiceController extends Controller
             return response()->json(['message' => 'Only unpaid invoices can be edited.'], 422);
         }
 
-        $validated = $request->validate(array_merge([
-            'invoice_date' => 'required|date',
-            'exchange_rate' => 'required|numeric|min:0.0001',
-            'deal_no' => 'nullable|string',
-            'bivac_no' => 'nullable|string',
-            'mode_of_payment' => 'nullable|string',
-            'delivery_note_no' => 'nullable|string',
-            'delivery_note_date' => 'nullable|date',
-            'supplier_ref' => 'nullable|string',
-            'other_ref' => 'nullable|string',
-            'loading_con_no' => 'nullable|string',
-            'settlement_no' => 'nullable|string',
-            'dispatched_through' => 'nullable|string',
-            'destination' => 'nullable|string',
-            'terms_of_delivery' => 'nullable|string',
-        ], $this->lineRules()));
+        $validated = $request->validate(array_merge($this->headerRules(), $this->lineRules()));
 
         DB::transaction(function () use ($invoice, $validated) {
-            $invoice->update([
-                'invoice_date' => $validated['invoice_date'],
-                'exchange_rate' => $validated['exchange_rate'],
-                'deal_no' => $validated['deal_no'] ?? null,
-                'bivac_no' => $validated['bivac_no'] ?? null,
-                'mode_of_payment' => $validated['mode_of_payment'] ?? null,
-                'delivery_note_no' => $validated['delivery_note_no'] ?? null,
-                'delivery_note_date' => $validated['delivery_note_date'] ?? null,
-                'supplier_ref' => $validated['supplier_ref'] ?? null,
-                'other_ref' => $validated['other_ref'] ?? null,
-                'loading_con_no' => $validated['loading_con_no'] ?? null,
-                'settlement_no' => $validated['settlement_no'] ?? null,
-                'dispatched_through' => $validated['dispatched_through'] ?? null,
-                'destination' => $validated['destination'] ?? null,
-                'terms_of_delivery' => $validated['terms_of_delivery'] ?? null,
-            ]);
+            $header = $this->headerValues($validated);
+            // An older web app does not send the consignee: keep what the invoice has.
+            foreach (['consignee_name', 'consignee_address', 'consignee_tin', 'consignee_vrn', 'remarks'] as $key) {
+                if (!array_key_exists($key, $validated)) {
+                    unset($header[$key]);
+                }
+            }
+            $header['consignee_name'] = ($header['consignee_name'] ?? $invoice->consignee_name) ?: $invoice->client?->company_name;
+
+            $invoice->update($header);
 
             $invoice->lines()->delete();
             $this->createLines($invoice, $validated['lines'], $invoice->invoice_type);
             $invoice->recalculateTotal();
+            $this->fillDefaultRemarks($invoice);
         });
 
         return $invoice->load($this->eagerLoad());
@@ -200,6 +196,8 @@ class InvoiceController extends Controller
             $invoice->lines()->create([
                 'booking_truck_id' => $bookingTruck->id,
                 'description' => $description,
+                // Stored on the line so later tracking edits do not change this invoice (UAT 1 Dec).
+                'loading_date' => array_key_exists('loading_date', $lineData) ? ($lineData['loading_date'] ?: null) : $bookingTruck->loading_date,
                 'quantity' => $lineData['quantity'] ?? null,
                 'rate' => $lineData['rate'] ?? null,
                 'percentage' => $lineData['percentage'] ?? null,
@@ -208,6 +206,31 @@ class InvoiceController extends Controller
                 'amount' => round($amount, 2),
             ]);
         }
+    }
+
+    /** "Being the freight charges cost from X to Y" when the user left Remarks blank. */
+    protected function fillDefaultRemarks(Invoice $invoice): void
+    {
+        if (filled($invoice->remarks)) {
+            return;
+        }
+
+        $invoice->load('booking', 'lines.bookingTruck');
+        $routes = $invoice->lines
+            ->map(fn ($l) => [
+                $l->bookingTruck?->loading_point ?? $invoice->booking->loading_point,
+                $l->bookingTruck?->offloading_point ?? $invoice->booking->offloading_point,
+            ])
+            ->unique(fn ($r) => implode('|', $r));
+
+        if ($routes->count() > 1) {
+            $remarks = 'Being the freight charges for multiple routes.';
+        } else {
+            [$from, $to] = $routes->first() ?? [$invoice->booking->loading_point, $invoice->booking->offloading_point];
+            $remarks = 'Being the freight charges cost from ' . ($from ?: '—') . ' to ' . ($invoice->destination ?: $to ?: '—');
+        }
+
+        $invoice->update(['remarks' => $remarks]);
     }
 
     protected function previousAdvanceTotal(int $bookingTruckId): float
@@ -244,9 +267,11 @@ class InvoiceController extends Controller
 
         $booking = Booking::findOrFail($validated['booking_id']);
 
+        // Settlement lines show the advance already invoiced for the truck (UAT 1 Dec).
         return $this->uninvoicedQuery($booking->id, $validated['invoice_type'])
             ->with(['truck', 'trailer', 'trip'])
-            ->get();
+            ->get()
+            ->each(fn (BookingTruck $bt) => $bt->setAttribute('advance_amount', round($this->previousAdvanceTotal($bt->id), 2)));
     }
 
     /** Active trucks of a booking that are not yet on an invoice of this type (they can be invoiced later). */

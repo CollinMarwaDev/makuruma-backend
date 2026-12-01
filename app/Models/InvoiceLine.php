@@ -10,7 +10,10 @@ class InvoiceLine extends Model
 {
     use HasFactory;
 
-    protected $fillable = ['invoice_id', 'booking_truck_id', 'description', 'quantity', 'rate', 'percentage', 'is_flat_amount', 'days', 'amount'];
+    protected $fillable = ['invoice_id', 'booking_truck_id', 'description', 'loading_date', 'quantity', 'rate', 'percentage', 'is_flat_amount', 'days', 'amount'];
+
+    protected $casts = ['loading_date' => 'date:Y-m-d'];
+
     public function invoice(): BelongsTo
     {
         return $this->belongsTo(Invoice::class);
