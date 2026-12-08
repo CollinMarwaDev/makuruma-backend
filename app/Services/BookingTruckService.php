@@ -158,12 +158,16 @@ class BookingTruckService
         $trucks = $booking->bookingTrucks()->whereNull('removed_at')->get();
         $shared = fn (string $field) => $trucks->pluck($field)->unique()->count() === 1 ? $trucks->first()?->{$field} : null;
 
+        $date = self::averageDate($trucks->pluck('eta'), $booking->created_at);
         $booking->update([
             'loading_point' => $shared('loading_point'),
             'offloading_point' => $shared('offloading_point'),
             'eta' => $trucks->pluck('eta')->filter()->min(),
-            'booking_date' => self::averageDate($trucks->pluck('eta'), $booking->created_at)->toDateString(),
+            'booking_date' => $date->toDateString(),
         ]);
+
+        // UAT 8 Dec: truck count, ETA month and year in the number stay true to the booking.
+        BookingNumberGenerator::renumber($booking, $trucks->count(), $date);
     }
 
     /** UAT 20 Nov: the booking month is the average of the trucks' ETAs; no ETA → the fallback (creation date). */
@@ -196,6 +200,12 @@ class BookingTruckService
         if ($openTrip) {
             $openTrip->update(['return_booking_truck_id' => $bookingTruck->id]);
             $bookingTruck->update(['trip_id' => $openTrip->id]);
+        }
+
+        // UAT 8 Dec: the Return leg starts where tracking last saw the truck (its Go leg), not blank.
+        if (!$bookingTruck->current_location) {
+            $goLocation = $openTrip?->goBookingTruck?->current_location;
+            $bookingTruck->update(['current_location' => $goLocation ?: $truck->current_location]);
         }
         $truck->update(['trip_status' => 'return', 'current_status' => 'on_route_to_loading']);
     }
