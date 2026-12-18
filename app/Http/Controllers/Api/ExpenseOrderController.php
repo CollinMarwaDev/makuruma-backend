@@ -137,7 +137,7 @@ class ExpenseOrderController extends Controller
 
         return $orders->map(fn (ExpenseOrder $order) => [
             ...$order->only([
-                'id', 'category', 'created_at', 'expense_type', 'form', 'form_number', 'initiated_by', 'is_legacy_mixed',
+                'id', 'approved_at', 'category', 'created_at', 'expense_type', 'form', 'form_number', 'initiated_by', 'is_legacy_mixed',
                 'order_number', 'paid_at', 'payment_date', 'pending_price', 'price_overdue', 'reference_no', 'status',
                 'total_amount', 'usd_total',
             ]),

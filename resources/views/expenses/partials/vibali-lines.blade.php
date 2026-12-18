@@ -76,14 +76,6 @@
             <td class="num">TSh{{ $fmt($print['grandTotal']) }}</td>
         </tr>
         @endif
-        {{-- UAT 10 Dec: no "USD (not converted)" row and no "STAYS WITH AGENT" row on the printout; only TO DRIVER stays. --}}
-        @foreach (['driver' => 'TO DRIVER'] as $payee => $label)
-            @continue(empty($print['payeeTotals'][$payee]))
-            <tr class="payee">
-                <td></td>
-                <td colspan="3" class="num">{{ $label }}</td>
-                <td class="num">{{ collect($print['payeeTotals'][$payee])->map(fn ($v, $c) => $money($c, $v))->join(' + ') }}</td>
-            </tr>
-        @endforeach
+        {{-- UAT 18 Dec: nothing printed below the totals (no TO DRIVER / STAYS WITH AGENT rows). --}}
     </tbody>
 </table>

@@ -11,7 +11,7 @@
 @endphp
 <!DOCTYPE html>
 <html>
-@include('expenses.partials.vibali-head')
+@include('expenses.partials.vibali-head', ['theme' => 'congo'])
 <body>
     @include('expenses.partials.vibali-letterhead', ['title' => $title])
     @if ($parent)
