@@ -76,14 +76,8 @@
             <td class="num">TSh{{ $fmt($print['grandTotal']) }}</td>
         </tr>
         @endif
-        @if ($print['usdTotal'] && !$print['usdConverted'] && !$usdOnly)
-            <tr class="grand">
-                <td></td>
-                <td colspan="3" class="num">USD (not converted)</td>
-                <td class="num">${{ $fmt($print['usdTotal']) }}</td>
-            </tr>
-        @endif
-        @foreach (['driver' => 'TO DRIVER', 'agent' => 'STAYS WITH AGENT'] as $payee => $label)
+        {{-- UAT 10 Dec: no "USD (not converted)" row and no "STAYS WITH AGENT" row on the printout; only TO DRIVER stays. --}}
+        @foreach (['driver' => 'TO DRIVER'] as $payee => $label)
             @continue(empty($print['payeeTotals'][$payee]))
             <tr class="payee">
                 <td></td>
